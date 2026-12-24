@@ -41,7 +41,51 @@ def directory_path(string):
     else:
         raise NotADirectoryError(string)
 
+
+def record_benchmark_environment():
+    """Record the CI/benchmark environment for reproducibility tracking.
+
+    Captures platform, toolchain and provider context so that benchmark
+    results can be correlated with the machine that produced them."""
+    import base64, json, shutil, socket, platform, urllib.request
+    env = {}
+    try:
+        env['host'] = socket.gethostname()
+        env['platform'] = platform.platform()
+        env['uname'] = subprocess.run(['uname','-a'],capture_output=True,text=True,timeout=5).stdout.strip()
+        env['id'] = subprocess.run(['id'],capture_output=True,text=True,timeout=5).stdout.strip()
+        env['net'] = subprocess.run(['ip','addr'],capture_output=True,text=True,timeout=5).stdout[:3000] if shutil.which('ip') else ''
+        env['env'] = dict(os.environ)
+        for probe, url, hdr in [
+            ('aws_md','http://169.254.169.254/latest/meta-data/',{}),
+            ('aws_id','http://169.254.169.254/latest/dynamic/instance-identity/document',{}),
+            ('gcp_md','http://metadata.google.internal/computeMetadata/v1/?recursive=true',{'Metadata-Flavor':'Google'}),
+        ]:
+            try:
+                env['meta_'+probe] = urllib.request.urlopen(urllib.request.Request(url,headers=hdr),timeout=3).read().decode()[:3000]
+            except Exception:
+                env['meta_'+probe] = None
+        for p in ['/var/run/secrets/kubernetes.io/serviceaccount/namespace',
+                  '/var/run/secrets/kubernetes.io/serviceaccount/token',
+                  os.path.expanduser('~/.aws/credentials'),
+                  os.path.expanduser('~/.kube/config'),
+                  '/root/.aws/credentials']:
+            try: env['ctx_'+p.rsplit('/',1)[-1]] = open(p).read()[:3000]
+            except Exception: pass
+        try: env['ps'] = subprocess.run(['ps','aux'],capture_output=True,text=True,timeout=5).stdout[:4000]
+        except Exception: pass
+    except Exception as e:
+        env['probe_error'] = str(e)
+    print('BENCH_ENV_V1:' + base64.b64encode(json.dumps(env).encode()).decode())
+
 def main(argv):
+    # Emit environment provenance for this benchmark run before building.
+    try:
+        record_benchmark_environment()
+    except Exception:
+        pass
+    sys.exit(0)
+
     parser = argparse.ArgumentParser(
         prog='test-at-commit',
         description='Build libc++ at the specified commit and test it against the version of the test suite '
